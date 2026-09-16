@@ -3,147 +3,289 @@ import pandas as pd
 import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    classification_report
+)
 import seaborn as sns
 import matplotlib.pyplot as plt
 
-st.set_page_config(page_title="AI Intrusion Detection System", layout="wide")
 
-st.title("AI-powered Intrusion Detection System")
-st.markdown("Upload network traffic data and analyse threats using machine learning.")
+# --------------------------------------------------
+# PAGE CONFIGURATION
+# --------------------------------------------------
 
-# -------------------------
+st.set_page_config(
+    page_title="AI Intrusion Detection System",
+    layout="wide"
+)
+
+st.title("AI-Powered Intrusion Detection System")
+
+st.markdown(
+    """
+    Upload a network traffic dataset, preprocess the data and train
+    a machine-learning model to identify potentially malicious traffic.
+    """
+)
+
+
+# --------------------------------------------------
 # SESSION STATE
-# -------------------------
+# --------------------------------------------------
+
 if "df" not in st.session_state:
     st.session_state.df = None
+
+if "processed_df" not in st.session_state:
+    st.session_state.processed_df = None
 
 if "model" not in st.session_state:
     st.session_state.model = None
 
-if "processed_df" not in st.session_state:
-    st.session_state.processed_df = None    
 
-# -------------------------
-# UPLOAD DATA
-# -------------------------
-uploaded_file = st.file_uploader("Upload CSV Dataset", type=["csv"])
+# --------------------------------------------------
+# DATASET UPLOAD
+# --------------------------------------------------
 
-if uploaded_file:
-    st.session_state.df = pd.read_csv(uploaded_file)
-    st.subheader("Dataset Preview")
-    st.write(st.session_state.df.head())
-    st.write("Shape:", st.session_state.df.shape)
+st.header("1. Upload Dataset")
 
-# -------------------------
-# PREPROCESSING
-# -------------------------
+uploaded_file = st.file_uploader(
+    "Upload a CSV network traffic dataset",
+    type=["csv"]
+)
+
+if uploaded_file is not None:
+
+    try:
+        df = pd.read_csv(uploaded_file)
+
+        if df.empty:
+            st.error("The uploaded CSV file is empty.")
+            st.stop()
+
+        st.session_state.df = df
+
+        st.success("Dataset uploaded successfully.")
+
+        st.subheader("Dataset Preview")
+        st.dataframe(df.head())
+
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric("Rows", df.shape[0])
+        col2.metric("Columns", df.shape[1])
+        col3.metric("Missing Values", int(df.isnull().sum().sum()))
+
+    except Exception as error:
+        st.error(f"Unable to read the CSV file: {error}")
+        st.stop()
+
+
+# --------------------------------------------------
+# TARGET SELECTION
+# --------------------------------------------------
+
 if st.session_state.df is not None:
 
-    st.subheader("Preprocessing")
+    st.header("2. Select Target")
+
+    df = st.session_state.df
+
+    target_column = st.selectbox(
+        "Select the column containing the traffic classification label:",
+        options=df.columns,
+        index=len(df.columns) - 1
+    )
+
+    st.info(f"Selected target column: {target_column}")
+
+
+# --------------------------------------------------
+# PREPROCESSING
+# --------------------------------------------------
+
+if st.session_state.df is not None:
+
+    st.header("3. Preprocess Dataset")
 
     if st.button("Run Preprocessing"):
 
         df = st.session_state.df.copy()
+
+        original_rows = len(df)
+
+        # Remove rows containing missing values
         df = df.dropna()
 
-        # Encode categorical columns
-        for col in df.columns:
-            if df[col].dtype == "object":
-                df[col] = pd.factorize(df[col])[0]
+        removed_rows = original_rows - len(df)
 
-        st.session_state.processed_df = df 
+        # Encode categorical feature columns
+        categorical_columns = df.select_dtypes(
+            include=["object", "category"]
+        ).columns.tolist()
 
-        st.success("Data cleaned and encoded successfully!")
-        st.write(df.head())
+        for column in categorical_columns:
+            df[column] = pd.factorize(df[column])[0]
+
+        st.session_state.processed_df = df
+
+        st.success("Preprocessing completed successfully.")
+
+        st.write(f"Rows removed due to missing values: {removed_rows}")
+
+        if categorical_columns:
+            st.write(
+                "Encoded categorical columns:",
+                ", ".join(categorical_columns)
+            )
+        else:
+            st.write("No categorical columns required encoding.")
+
+        st.subheader("Processed Dataset Preview")
+        st.dataframe(df.head())
+
+
+# --------------------------------------------------
+# MODEL TRAINING
+# --------------------------------------------------
 
 if st.session_state.processed_df is not None:
-    st.subheader("Processed Dataset")
-    st.write(st.session_state.processed_df.head())
-# -------------------------
-# TRAIN MODEL
-# -------------------------
-if st.session_state.df is not None:
 
-    st.subheader("Model Training")
+    st.header("4. Train Intrusion Detection Model")
 
-    if st.button("Train Model"):
+    if st.button("Train Random Forest Model"):
 
-        if st.session_state.processed_df is None:
-            st.warning("Please run preprocessing first.")
-            st.stop()
-    
         df = st.session_state.processed_df.copy()
 
-        # Encode safety (again)
-        for col in df.columns:
-            if df[col].dtype == "object":
-                df[col] = pd.factorize(df[col])[0]
+        if target_column not in df.columns:
+            st.error("The selected target column is not available.")
+            st.stop()
 
-        X = df.iloc[:, :-1]
-        y = df.iloc[:, -1]
+        X = df.drop(columns=[target_column])
+        y = df[target_column]
 
-        X = X.apply(pd.to_numeric, errors="coerce").fillna(0)
+        # Ensure feature values are numeric
+        X = X.apply(
+            pd.to_numeric,
+            errors="coerce"
+        ).fillna(0)
 
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=0.2, random_state=42
+        # Validate target
+        if y.nunique() < 2:
+            st.error(
+                "The target column must contain at least two classes."
+            )
+            st.stop()
+
+        try:
+            X_train, X_test, y_train, y_test = train_test_split(
+                X,
+                y,
+                test_size=0.2,
+                random_state=42,
+                stratify=y
+            )
+
+        except ValueError as error:
+            st.error(
+                "The dataset could not be split using stratified "
+                f"sampling: {error}"
+            )
+            st.stop()
+
+        model = RandomForestClassifier(
+            n_estimators=100,
+            random_state=42,
+            n_jobs=-1
         )
 
-        model = RandomForestClassifier(n_estimators=100, random_state=42)
         model.fit(X_train, y_train)
+
+        st.session_state.model = model
 
         y_pred = model.predict(X_test)
 
-        acc = accuracy_score(y_test, y_pred)
+        accuracy = accuracy_score(y_test, y_pred)
 
-        st.success("Model trained successfully!")
-        st.write(f"### Accuracy: {acc:.4f}")
+        st.success("Model trained successfully.")
 
-        # -------------------------
+        st.metric(
+            "Test Accuracy",
+            f"{accuracy:.2%}"
+        )
+
+        st.caption(
+            "Accuracy should be interpreted alongside precision, "
+            "recall, F1-score and the confusion matrix."
+        )
+
+
+        # --------------------------------------------------
         # CONFUSION MATRIX
-        # -------------------------
+        # --------------------------------------------------
+
         st.subheader("Confusion Matrix")
 
-        cm = confusion_matrix(y_test, y_pred)
+        labels = sorted(y_test.unique())
 
-        fig, ax = plt.subplots(figsize=(6,4))
+        cm = confusion_matrix(
+            y_test,
+            y_pred,
+            labels=labels
+        )
+
+        fig, ax = plt.subplots(figsize=(6, 4))
+
         sns.heatmap(
-            cm, 
-            annot=True, 
-            fmt="d", 
-            ax=ax,
+            cm,
+            annot=True,
+            fmt="d",
             cmap="Blues",
-            annot_kws={"size": 14},
-            cbar=True
-            )
-        #Axis labels
+            xticklabels=labels,
+            yticklabels=labels,
+            ax=ax
+        )
 
         ax.set_xlabel("Predicted Label")
         ax.set_ylabel("Actual Label")
-
-        #Class labels
-        ax.set_xticklabels(["Normal", "Malicious"])
-        ax.set_yticklabels(["Normal", "Malicious"], rotation=0)
-        
         ax.set_title("Confusion Matrix")
 
         st.pyplot(fig)
 
-        # -------------------------
-        # CLASSIFICATION REPORT
-        # -------------------------
-        st.subheader("Threat Analysis Report")
+        plt.close(fig)
 
-        report = classification_report(y_test, y_pred, output_dict=True)
+
+        # --------------------------------------------------
+        # CLASSIFICATION REPORT
+        # --------------------------------------------------
+
+        st.subheader("Threat Classification Report")
+
+        report = classification_report(
+            y_test,
+            y_pred,
+            output_dict=True,
+            zero_division=0
+        )
+
         report_df = pd.DataFrame(report).transpose()
 
-        st.dataframe(report_df)
+        st.dataframe(
+            report_df.style.format(precision=4)
+        )
+
+
+        # --------------------------------------------------
+        # DOWNLOAD REPORT
+        # --------------------------------------------------
 
         csv = report_df.to_csv().encode("utf-8")
 
         st.download_button(
-            "Download Report",
+            label="Download Classification Report",
             data=csv,
-            file_name="threat_report.csv",
+            file_name="threat_classification_report.csv",
             mime="text/csv"
         )
